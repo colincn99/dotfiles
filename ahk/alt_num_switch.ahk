@@ -9,6 +9,9 @@ WinHeld := false
 ; Map Alt+1 through Alt+9 dynamically
 Loop 9 {
     Hotkey "!" A_Index, SwitchTaskbarApp.Bind(A_Index)
+    ; Alt+Shift+num -> Win+Shift+num (open a new window of that taskbar app).
+    ; {Blind} keeps the physically held Shift down, so the app receives Win+Shift+num.
+    Hotkey "!+" A_Index, SwitchTaskbarApp.Bind(A_Index)
 }
 
 SwitchTaskbarApp(num, *) {
