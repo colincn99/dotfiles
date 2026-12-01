@@ -8,7 +8,9 @@ from evdev import InputDevice, UInput, ecodes as e
 
 # --- Configuration ---
 NORMAL_SPEED = 18        # Cursor pixels moved per tick (Normal)
-SLOW_SPEED = 5           # Cursor pixels moved per tick (Holding L)
+SLOW_SPEED = 5           # Max cursor pixels moved per tick (Holding L)
+SLOW_START_SPEED = 1     # Initial pixel speed when tapping from a stop while holding L
+SLOW_RAMP_TICKS = 8      # Ticks (~120ms) to accelerate from SLOW_START_SPEED to SLOW_SPEED
 TICK_RATE = 0.015        # 15ms update interval
 
 NORMAL_SCROLL_TICK = 3   # Scroll every 3 ticks (~45ms)
@@ -91,13 +93,17 @@ def find_devices():
 
 async def cursor_loop(v_mouse):
     global scroll_count
+    slow_move_ticks = 0
+    was_moving_fast = False
+
     while True:
         await asyncio.sleep(TICK_RATE)
         if not mouse_mode:
+            slow_move_ticks = 0
+            was_moving_fast = False
             continue
 
         is_slow = e.KEY_L in held_keys
-        speed = SLOW_SPEED if is_slow else NORMAL_SPEED
 
         dx = 0
         dy = 0
@@ -110,16 +116,37 @@ async def cursor_loop(v_mouse):
         if e.KEY_D in held_keys:
             dx += 1
 
-        if dx != 0 or dy != 0:
+        is_moving = (dx != 0 or dy != 0)
+
+        if is_moving:
+            if is_slow:
+                # Jump straight to max slow speed if transitioning from normal movement
+                if was_moving_fast:
+                    slow_move_ticks = SLOW_RAMP_TICKS
+
+                progress = min(1.0, slow_move_ticks / SLOW_RAMP_TICKS)
+                speed = SLOW_START_SPEED + (SLOW_SPEED - SLOW_START_SPEED) * progress
+                slow_move_ticks += 1
+                was_moving_fast = False
+            else:
+                speed = NORMAL_SPEED
+                slow_move_ticks = 0
+                was_moving_fast = True
+
             if dx != 0 and dy != 0:
                 dx = round(dx * speed / math.sqrt(2))
                 dy = round(dy * speed / math.sqrt(2))
             else:
-                dx *= speed
-                dy *= speed
-            v_mouse.write(e.EV_REL, e.REL_X, dx)
-            v_mouse.write(e.EV_REL, e.REL_Y, dy)
-            v_mouse.syn()
+                dx = round(dx * speed)
+                dy = round(dy * speed)
+
+            if dx != 0 or dy != 0:
+                v_mouse.write(e.EV_REL, e.REL_X, dx)
+                v_mouse.write(e.EV_REL, e.REL_Y, dy)
+                v_mouse.syn()
+        else:
+            slow_move_ticks = 0
+            was_moving_fast = False
 
         scroll_down = e.KEY_E in held_keys
         scroll_up = e.KEY_Q in held_keys
@@ -224,7 +251,6 @@ async def handle_pointer(dev, v_kbd, v_mouse):
         # --- 1. Physical Mouse Relative Movement (Accumulated Window) ---
         if event.type == e.EV_REL and event.code in (e.REL_X, e.REL_Y):
             now = time.monotonic()
-            # Reset accumulated bump distance if mouse was idle for > 0.3 seconds
             if now - last_rel_time > 0.3:
                 rel_accum_x = 0
                 rel_accum_y = 0
@@ -285,4 +311,5 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         write_state(False)
+        print("\nExiting...")
 
