@@ -10,8 +10,10 @@ SetMouseDelay(0)
 
 ; --- Configuration ---
 NormalSpeed      := 18   ; Cursor pixels moved per tick (Normal)
-SlowSpeed        := 4    ; Cursor pixels moved per tick (When holding L)
-TickRate         := 15   ; Update interval in milliseconds
+SlowSpeed        := 5    ; Max cursor pixels moved per tick (When holding L)
+SlowStartSpeed   := 1    ; Initial pixel speed when tapping from a stop while holding L
+SlowRampTicks    := 8    ; Ticks (~120ms) to accelerate from SlowStartSpeed to SlowSpeed
+TickRate        := 15   ; Update interval in milliseconds
 
 NormalScrollTick := 3    ; Scroll every 3 ticks (~45ms) in Normal mode
 SlowScrollTick   := 10   ; Scroll every 10 ticks (~150ms) when holding L
@@ -21,7 +23,9 @@ RefWidth         := 1920 ; Monitor width (px) at which speeds above apply 1:1; o
 MouseMinMove     := 30  ; Pixels physical mouse/trackpad must move within 300ms to exit
 BumpWindowMs     := 300  ; Time window (ms) before small accidental bumps reset
 
-MouseMode    := false
+MouseMode     := false
+SlowMoveTicks := 0
+WasMovingFast := false
 ScrollCount  := 0
 LastX        := 0
 LastY        := 0
@@ -34,11 +38,13 @@ TraySetIcon("shell32.dll", 44) ; Star icon for Normal Mode
 
 ; Helper function to cleanly switch modes
 SetMouseMode(state) {
-    global MouseMode, LastX, LastY, ScrollCount, BumpAccumX, BumpAccumY, LastBumpTime
+    global MouseMode, LastX, LastY, ScrollCount, BumpAccumX, BumpAccumY, LastBumpTime, SlowMoveTicks, WasMovingFast
     if (MouseMode = state)
         return
 
-    MouseMode    := state
+    MouseMode     := state
+    SlowMoveTicks := 0
+    WasMovingFast := false
     ScrollCount  := 0
     BumpAccumX   := 0
     BumpAccumY   := 0
@@ -75,7 +81,7 @@ GetScreenScale(x, y) {
 ^+k::SetMouseMode(false)
 
 MoveCursor() {
-    global ScrollCount, LastX, LastY, BumpAccumX, BumpAccumY, LastBumpTime
+    global ScrollCount, LastX, LastY, BumpAccumX, BumpAccumY, LastBumpTime, SlowMoveTicks, WasMovingFast
     if (!MouseMode)
         return
 
@@ -108,8 +114,6 @@ MoveCursor() {
     isSlow := GetKeyState("l", "P")
 
     ; --- Cursor Movement ---
-    MouseGetPos(&sx, &sy)
-    speed := Max(1, Round((isSlow ? SlowSpeed : NormalSpeed) * GetScreenScale(sx, sy)))
     dx := 0
     dy := 0
 
@@ -123,18 +127,38 @@ MoveCursor() {
         dx += 1
 
     if (dx != 0 || dy != 0) {
+        if (isSlow) {
+            ; Jump straight to max slow speed if transitioning from normal movement
+            if (WasMovingFast)
+                SlowMoveTicks := SlowRampTicks
+            progress := Min(1.0, SlowMoveTicks / SlowRampTicks)
+            speed := SlowStartSpeed + (SlowSpeed - SlowStartSpeed) * progress
+            SlowMoveTicks++
+            WasMovingFast := false
+        } else {
+            speed := NormalSpeed
+            SlowMoveTicks := 0
+            WasMovingFast := true
+        }
+
+        MouseGetPos(&sx, &sy)
+        speed := Max(1, speed * GetScreenScale(sx, sy))
+
         if (dx != 0 && dy != 0) {
             dx := Round(dx * speed / 1.41421356)
             dy := Round(dy * speed / 1.41421356)
         } else {
-            dx *= speed
-            dy *= speed
+            dx := Round(dx * speed)
+            dy := Round(dy * speed)
         }
         ; Absolute move via SetCursorPos: unaffected by pointer acceleration and
         ; by DPI/size differences between monitors (relative moves are not).
         MouseGetPos(&px, &py)
         DllCall("SetCursorPos", "int", px + dx, "int", py + dy)
         MouseGetPos(&LastX, &LastY) ; Read back actual position (Windows may clamp at monitor edges)
+    } else {
+        SlowMoveTicks := 0
+        WasMovingFast := false
     }
 
     ; --- Scroll Wheel (E = Down, Q = Up) ---
